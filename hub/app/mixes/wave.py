@@ -92,15 +92,21 @@ class WaveError(Exception):
 
 def cand_json(c: build.Cand) -> dict[str, Any]:
     return {"track": c.track.model_dump(mode="json"), "gens": c.gens, "familiar": c.familiar, "liked": c.liked,
+            "liked_for_quota": c.liked_for_quota,
             "liked_last_heard": c.liked_last_heard.isoformat() if c.liked_last_heard else None,
+            "liked_since": c.liked_since.isoformat() if c.liked_since else None,
             "nd_song_id": c.nd_song_id, "library_track_id": c.library_track_id, "sim": c.sim}
 
 
 def cand_of(d: dict[str, Any]) -> build.Cand:
-    raw = d.get("liked_last_heard")
-    heard = datetime.fromisoformat(raw) if raw else None
+    raw_heard, raw_since = d.get("liked_last_heard"), d.get("liked_since")
+    heard = datetime.fromisoformat(raw_heard) if raw_heard else None
+    since = datetime.fromisoformat(raw_since) if raw_since else None
+    liked = bool(d.get("liked"))
     return build.Cand(track=CatalogTrack.model_validate(d["track"]), gens=dict(d.get("gens") or {}),
-                      familiar=bool(d.get("familiar")), liked=bool(d.get("liked")), liked_last_heard=heard,
+                      familiar=bool(d.get("familiar")), liked=liked,
+                      liked_for_quota=bool(d["liked_for_quota"]) if "liked_for_quota" in d else liked,
+                      liked_last_heard=heard, liked_since=since,
                       nd_song_id=d.get("nd_song_id"), library_track_id=d.get("library_track_id"), sim=d.get("sim"))
 
 
@@ -603,20 +609,21 @@ def pick(st: State, p: Profile, mode: str, vectors: dict[str, list[float]], n: i
         seed_gap = set(seq[-(SEED_ARTIST_GAP - 1):])
         total = st.started + len(out)
         fam = st.started_familiar + sum(c.familiar for c in out)
-        liked_n = st.started_liked + sum(c.liked for c in out)
+        liked_n = st.started_liked + sum(c.liked_for_quota for c in out)
         want_fam = fam + 1 <= share * (total + 1) + 0.5
         want_liked = bool(liked_share) and liked_n + 1 <= liked_share * (total + 1) + 0.5
         ok = [c for c in ranked if c.artist not in (seed_gap if c.artist == st.seed_artist else gap)]
         best = None
         if want_liked:
-            liked_ok = [c for c in ok if c.liked and c.familiar == want_fam] or [c for c in ok if c.liked]
+            liked_ok = ([c for c in ok if c.liked_for_quota and c.familiar == want_fam]
+                        or [c for c in ok if c.liked_for_quota])
             if liked_ok:
                 # Least recently heard first, then higher session value (same rank as the mix liked quota).
                 best = min(liked_ok, key=lambda c: (*build.liked_rank(c)[:2], -vals[id(c)]))
         if best is None and liked_share:
-            # Keep ♥ near LIKED_SHARE: prefer non-liked once the quota is met.
-            best = next((c for c in ok if not c.liked and c.familiar == want_fam), None) or next(
-                (c for c in ok if not c.liked), None)
+            # Keep ♥ near LIKED_SHARE: prefer non-quota once the quota is met.
+            best = next((c for c in ok if not c.liked_for_quota and c.familiar == want_fam), None) or next(
+                (c for c in ok if not c.liked_for_quota), None)
         if best is None:
             best = (next((c for c in ok if c.familiar == want_fam), None) or (ok[0] if ok else None)
                     or next((c for c in ranked if not seq or c.artist != seq[-1]), None))
@@ -700,7 +707,7 @@ def _start(st: State, c: build.Cand) -> Played:
     st.heard.add(fp_of(c))
     st.started += 1
     st.started_familiar += c.familiar
-    st.started_liked += c.liked
+    st.started_liked += c.liked_for_quota
     return x
 
 

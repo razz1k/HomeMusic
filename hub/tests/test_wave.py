@@ -33,8 +33,10 @@ def tr(n: int, artist: str | None = None) -> CatalogTrack:
 
 
 def cand(n: int, artist: str | None = None, *, score: float = 1.0, familiar: bool = False,
-         liked: bool = False) -> build.Cand:
-    return build.Cand(track=tr(n, artist), gens={"ytm_radio": 0}, familiar=familiar, liked=liked, score=score)
+         liked: bool = False, liked_for_quota: bool | None = None) -> build.Cand:
+    quota = liked if liked_for_quota is None else liked_for_quota
+    return build.Cand(track=tr(n, artist), gens={"ytm_radio": 0}, familiar=familiar, liked=liked,
+                      liked_for_quota=quota, score=score)
 
 
 def state(*cands: build.Cand, played: list[str] = ()) -> wave.State:
@@ -92,7 +94,7 @@ def test_liked_share_outside_discover(mode: str) -> None:
 
     got = wave.pick(st, profile(), mode, {}, n=5)
 
-    assert sum(c.liked for c in got) == 1
+    assert sum(c.liked_for_quota for c in got) == 1
 
 
 def test_discover_has_no_liked_quota() -> None:
@@ -103,7 +105,7 @@ def test_discover_has_no_liked_quota() -> None:
 
     got = wave.pick(st, profile(), "discover", {}, n=5)
 
-    assert sum(c.liked for c in got) == 0
+    assert sum(c.liked_for_quota for c in got) == 0
 
 
 def test_the_artist_of_a_wave_by_an_artist_plays_once_in_three() -> None:

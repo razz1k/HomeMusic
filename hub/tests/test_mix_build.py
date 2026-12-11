@@ -29,9 +29,12 @@ def tr(n: int | str, artist: str = "", title: str = "", *, duration: int | None 
 
 
 def cand(n: int, artist: str = "", *, familiar: bool = False, liked: bool = False, score: float = 1.0,
-         liked_last_heard: datetime | None = None) -> b.Cand:
-    return b.Cand(track=tr(n, artist), gens={"ytm_radio": 0}, familiar=familiar, liked=liked, score=score,
-                  liked_last_heard=liked_last_heard)
+         liked_last_heard: datetime | None = None, liked_since: datetime | None = None,
+         liked_for_quota: bool | None = None) -> b.Cand:
+    quota = liked if liked_for_quota is None else liked_for_quota
+    return b.Cand(track=tr(n, artist), gens={"ytm_radio": 0}, familiar=familiar, liked=liked,
+                  liked_for_quota=quota, score=score, liked_last_heard=liked_last_heard,
+                  liked_since=liked_since)
 
 
 def profile(*tracks: TasteTrack, listens: dict[str, int] | None = None) -> Profile:
@@ -199,8 +202,9 @@ def test_order_puts_the_closest_by_sound_next() -> None:
 
 def test_stash_and_favorites() -> None:
     p = profile(known(1, score=5, played_days_ago=3), known(2, score=4, played_days_ago=10),
-                known(3, score=1, played_days_ago=90, liked=True), known(4, score=0, downloaded=True),
-                known(5, score=3, played_days_ago=70, liked=True))
+                known(3, score=1, played_days_ago=90, liked=True, liked_since=NOW - timedelta(days=90)),
+                known(4, score=0, downloaded=True),
+                known(5, score=3, played_days_ago=70, liked=True, liked_since=NOW - timedelta(days=70)))
 
     # not the one heard 3 days ago, nor the one only downloaded (a download weighs nothing, M4)
     assert [t.ref for t in b.favorites(p)] == ["dz:2", "dz:5", "dz:3"]
@@ -208,22 +212,47 @@ def test_stash_and_favorites() -> None:
     assert [t.ref for t in b.liked(p)] == ["dz:5", "dz:3"]
 
 
+def test_liked_generator_skips_fresh_likes() -> None:
+    p = profile(known(1, score=5, liked=True, liked_since=NOW - timedelta(days=1)),
+                known(2, score=4, liked=True, liked_since=NOW - timedelta(days=10)))
+
+    assert [t.ref for t in b.liked(p)] == ["dz:2"]
+
+
 def test_keep_marks_liked() -> None:
-    p = profile(known(1, liked=True, played_days_ago=10), known(2, played_days_ago=10))
+    p = profile(known(1, liked=True, played_days_ago=10, liked_since=NOW - timedelta(days=10)),
+                known(2, played_days_ago=10))
     cfg = b.get_settings().cfg.mixes
     heart, plain = b.Cand(track=tr(1)), b.Cand(track=tr(2))
 
-    assert b.keep(heart, p, cfg) and heart.liked
-    assert b.keep(plain, p, cfg) and not plain.liked
+    assert b.keep(heart, p, cfg) and heart.liked and heart.liked_for_quota
+    assert b.keep(plain, p, cfg) and not plain.liked and not plain.liked_for_quota
 
 
 def test_recent_liked_is_kept_plain_recent_is_not() -> None:
-    p = profile(known(1, liked=True, played_days_ago=1), known(2, played_days_ago=1))
+    p = profile(known(1, liked=True, played_days_ago=1, liked_since=NOW - timedelta(days=10)),
+                known(2, played_days_ago=1))
     cfg = b.get_settings().cfg.mixes
     heart, plain = b.Cand(track=tr(1)), b.Cand(track=tr(2))
 
     assert b.keep(heart, p, cfg) and heart.liked and heart.liked_last_heard == NOW - timedelta(days=1)
     assert not b.keep(plain, p, cfg)
+
+
+def test_fresh_like_is_not_in_liked_quota() -> None:
+    p = profile(known(1, liked=True, played_days_ago=10, liked_since=NOW - timedelta(days=1)))
+    cfg = b.get_settings().cfg.mixes
+    heart = b.Cand(track=tr(1))
+
+    assert b.keep(heart, p, cfg) and heart.liked and not heart.liked_for_quota
+
+    pool = [cand(1, "A", familiar=True, liked=True, liked_for_quota=False, score=100),
+            cand(2, "B", familiar=True, liked=True, liked_for_quota=True, score=1,
+                 liked_last_heard=NOW - timedelta(days=90))]
+    pool += [cand(100 + i, f"N{i}", score=5) for i in range(80)]
+    active, _ = b.select_songs(pool, "normal", 5, 0, 2)
+    assert [c.track.ref for c in active if c.liked_for_quota] == ["dz:2"]
+    assert "dz:1" not in {c.track.ref for c in active if c.liked_for_quota}
 
 
 def test_liked_quota_prefers_least_recently_heard() -> None:
@@ -233,7 +262,7 @@ def test_liked_quota_prefers_least_recently_heard() -> None:
 
     active, _ = b.select_songs(pool, "normal", 5, 0, 2)
 
-    liked = [c for c in active if c.liked]
+    liked = [c for c in active if c.liked_for_quota]
     assert liked and liked[0].track.ref == "dz:2"  # older ♥ before the high-score fresh one
 
 
